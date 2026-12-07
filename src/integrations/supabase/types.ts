@@ -10,7 +10,7 @@ export type Database = {
   // Allows to automatically instantiate createClient with right options
   // instead of createClient<Database, { PostgrestVersion: 'XX' }>(URL, KEY)
   __InternalSupabase: {
-    PostgrestVersion: "14.5"
+    PostgrestVersion: "14.18"
   }
   public: {
     Tables: {
@@ -23,6 +23,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           initial_bankroll?: number
@@ -51,6 +52,7 @@ export type Database = {
           stake: number
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           event?: string
@@ -75,15 +77,16 @@ export type Database = {
         Row: {
           created_at: string
           id: string
-          parts: Json
+          parts: NonNullable<Json>
           role: string
           thread_id: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
-          parts?: Json
+          parts?: NonNullable<Json>
           role: string
           thread_id: string
           user_id: string
@@ -91,7 +94,7 @@ export type Database = {
         Update: {
           created_at?: string
           id?: string
-          parts?: Json
+          parts?: NonNullable<Json>
           role?: string
           thread_id?: string
           user_id?: string
@@ -114,6 +117,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -148,6 +152,7 @@ export type Database = {
           updated_at: string
           verified: boolean
         }
+        ComputedFields: never
         Insert: {
           analysis?: string
           confidence?: number
@@ -197,6 +202,7 @@ export type Database = {
           vip_expires_at: string | null
           vip_since: string | null
         }
+        ComputedFields: never
         Insert: {
           bankroll_total?: number
           created_at?: string
@@ -228,6 +234,7 @@ export type Database = {
           suspended_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           suspended_at?: string
           user_id: string
@@ -245,6 +252,7 @@ export type Database = {
           role: Database["public"]["Enums"]["app_role"]
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
