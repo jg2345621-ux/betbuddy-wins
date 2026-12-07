@@ -3,9 +3,9 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import {
   ArrowLeft,
   Check,
-  Crown,
   Eye,
   EyeOff,
+  ImagePlus,
   Loader2,
   Pencil,
   Plus,
@@ -24,12 +24,12 @@ export const Route = createFileRoute("/admin")({
       {
         name: "description",
         content:
-          "Panel de administración de xsaac: publica, edita, activa y elimina los picks free y VIP de la comunidad.",
+          "Panel de administración de xsaac: importa capturas, publica, edita, activa y elimina picks de la comunidad.",
       },
       { property: "og:title", content: "Panel admin — XSAAC BANKROLL" },
       {
         property: "og:description",
-        content: "Gestión completa de picks free y VIP de la comunidad de xsaac.",
+        content: "Gestión completa e importación de picks para la comunidad de xsaac.",
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
@@ -38,7 +38,7 @@ export const Route = createFileRoute("/admin")({
   component: AdminPage,
 });
 
-type PickType = "free" | "vip";
+type PickType = "free";
 
 type Pick = {
   id: string;
@@ -58,6 +58,7 @@ type Pick = {
 };
 
 type Draft = Omit<Pick, "id" | "created_at"> & { id?: string };
+type ImportedPick = Omit<Draft, "id" | "type" | "verified" | "is_active">;
 
 const emptyDraft = (): Draft => ({
   type: "free",
@@ -79,8 +80,6 @@ type ProfileRow = {
   email: string | null;
   display_name: string;
   bankroll_total: number;
-  subscription_status: string;
-  is_vip: boolean;
   created_at: string;
 };
 
@@ -105,7 +104,11 @@ function AdminPage() {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [saving, setSaving] = useState(false);
   const [q, setQ] = useState("");
-  const [filter, setFilter] = useState<"all" | PickType>("all");
+  const [importOpen, setImportOpen] = useState(false);
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [importPreview, setImportPreview] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [importedPicks, setImportedPicks] = useState<Draft[]>([]);
 
 
   useEffect(() => {
@@ -185,25 +188,6 @@ function AdminPage() {
     setOldBets((data ?? []) as unknown as BetRow[]);
   }, []);
 
-  const setUserPlan = async (row: ProfileRow, value: string) => {
-    const vip = value === "VIP";
-    setProfiles((prev) =>
-      prev.map((p) =>
-        p.user_id === row.user_id ? { ...p, subscription_status: value, is_vip: vip } : p,
-      ),
-    );
-    const { error } = await supabase
-      .from("profiles")
-      .update({ subscription_status: value, is_vip: vip })
-      .eq("user_id", row.user_id);
-    if (error) {
-      toast.error("No se pudo actualizar el plan");
-      void loadUsers();
-      return;
-    }
-    toast.success(vip ? "Usuario ahora es VIP" : "Usuario ahora es FREE");
-  };
-
   const removeBet = async (id: string) => {
     if (!confirm("¿Borrar?")) return;
     const { error } = await supabase.from("bets").delete().eq("id", id);
@@ -213,6 +197,100 @@ function AdminPage() {
     }
     setOldBets((prev) => prev.filter((b) => b.id !== id));
     toast.success("Pick eliminado");
+  };
+
+  const closeImporter = () => {
+    setImportOpen(false);
+    setImportFile(null);
+    setImportPreview(null);
+    setImportedPicks([]);
+  };
+
+  const chooseImportFile = (file: File | undefined) => {
+    if (!file) return;
+    if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+      toast.error("Usa una imagen PNG, JPG o WebP");
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      toast.error("La imagen no puede superar 8 MB");
+      return;
+    }
+    setImportFile(file);
+    setImportPreview(URL.createObjectURL(file));
+    setImportedPicks([]);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (importPreview) URL.revokeObjectURL(importPreview);
+    };
+  }, [importPreview]);
+
+  const analyzeCapture = async () => {
+    if (!importFile || importing) return;
+    setImporting(true);
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+      if (!token) {
+        toast.error("Inicia sesión de nuevo");
+        return;
+      }
+      const form = new FormData();
+      form.append("image", importFile);
+      const response = await fetch("/api/admin/import-picks", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: form,
+      });
+      const data = (await response.json().catch(() => ({}))) as {
+        picks?: ImportedPick[];
+        error?: string;
+      };
+      if (!response.ok) {
+        toast.error(data.error ?? "No se pudo leer la captura");
+        return;
+      }
+      const rows = (data.picks ?? []).map((pick) => ({
+        ...emptyDraft(),
+        ...pick,
+        type: "free" as const,
+        verified: false,
+        is_active: true,
+      }));
+      setImportedPicks(rows);
+      if (rows.length === 0) toast.info("No encontré picks en la captura");
+      else toast.success(`${rows.length} ${rows.length === 1 ? "pick detectado" : "picks detectados"}. Revísalos antes de publicar.`);
+    } catch {
+      toast.error("No se pudo conectar con el lector de capturas");
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const updateImported = (index: number, patch: Partial<Draft>) => {
+    setImportedPicks((prev) => prev.map((pick, i) => (i === index ? { ...pick, ...patch } : pick)));
+  };
+
+  const publishImported = async () => {
+    if (importedPicks.length === 0 || saving) return;
+    if (importedPicks.some((p) => !p.match.trim() || !p.market.trim() || !Number.isFinite(p.odds) || p.odds < 1.01)) {
+      toast.error("Revisa partido, mercado y cuota de cada pick");
+      return;
+    }
+    setSaving(true);
+    const payload = importedPicks.map(({ id: _id, ...pick }) => ({ ...pick, type: "free" as const }));
+    const { error } = await supabase.from("picks").insert(payload);
+    setSaving(false);
+    if (error) {
+      toast.error("No se pudieron publicar los picks");
+      return;
+    }
+    const count = importedPicks.length;
+    closeImporter();
+    await load();
+    toast.success(`${count} ${count === 1 ? "pick publicado" : "picks publicados"}`);
   };
 
   useEffect(() => {
@@ -231,9 +309,10 @@ function AdminPage() {
     }
     setSaving(true);
     const { id, ...payload } = draft;
+    const cleanPayload = { ...payload, type: "free" as const };
     const res = id
-      ? await supabase.from("picks").update(payload).eq("id", id)
-      : await supabase.from("picks").insert(payload);
+      ? await supabase.from("picks").update(cleanPayload).eq("id", id)
+      : await supabase.from("picks").insert(cleanPayload);
     setSaving(false);
     if (res.error) {
       toast.error("No se pudo guardar el pick");
@@ -269,16 +348,14 @@ function AdminPage() {
   const visible = useMemo(() => {
     const term = q.trim().toLowerCase();
     return picks.filter((p) => {
-      if (filter !== "all" && p.type !== filter) return false;
       if (!term) return true;
       return `${p.match} ${p.league} ${p.market}`.toLowerCase().includes(term);
     });
-  }, [picks, q, filter]);
+  }, [picks, q]);
 
   const stats = useMemo(
     () => ({
       total: picks.length,
-      vip: picks.filter((p) => p.type === "vip").length,
       activos: picks.filter((p) => p.is_active).length,
       roi: picks.length
         ? Math.round((picks.reduce((a, p) => a + Number(p.roi || 0), 0) / picks.length) * 10) / 10
@@ -329,12 +406,20 @@ function AdminPage() {
             </h1>
             <p className="text-[11px] text-muted-foreground">Gestión de picks de xsaac</p>
           </div>
-          <button
-            onClick={() => setDraft(emptyDraft())}
-            className="gold-btn ml-auto flex h-10 items-center gap-2 px-4 text-[13px]"
-          >
-            <Plus className="size-4" /> Nuevo pick
-          </button>
+          <div className="ml-auto flex items-center gap-2">
+            <button
+              onClick={() => setImportOpen(true)}
+              className="flex h-10 items-center gap-2 rounded-xl border border-border bg-card px-4 text-[13px] font-semibold text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            >
+              <ImagePlus className="size-4" /> Importar captura
+            </button>
+            <button
+              onClick={() => setDraft(emptyDraft())}
+              className="gold-btn flex h-10 items-center gap-2 px-4 text-[13px]"
+            >
+              <Plus className="size-4" /> Nuevo pick
+            </button>
+          </div>
         </div>
       </header>
 
@@ -368,7 +453,6 @@ function AdminPage() {
                 <tr>
                   <th className="px-4 py-3">Correo</th>
                   <th className="px-4 py-3">Bankroll</th>
-                  <th className="px-4 py-3">Plan</th>
                   <th className="px-4 py-3">Estado</th>
                 </tr>
               </thead>
@@ -377,16 +461,6 @@ function AdminPage() {
                   <tr key={u.user_id} className="border-b border-border/60 last:border-0">
                     <td className="px-4 py-3 font-semibold">{u.email ?? u.display_name}</td>
                     <td className="px-4 py-3">${Number(u.bankroll_total ?? 0).toLocaleString("es-MX")}</td>
-                    <td className="px-4 py-3">
-                      <select
-                        value={u.is_vip ? "VIP" : "FREE"}
-                        onChange={(e) => void setUserPlan(u, e.target.value)}
-                        className={inputCls}
-                      >
-                        <option value="FREE">FREE</option>
-                        <option value="VIP">VIP</option>
-                      </select>
-                    </td>
                     <td className="px-4 py-3">
                       <button
                         type="button"
@@ -404,7 +478,7 @@ function AdminPage() {
                 ))}
                 {profiles.length === 0 && (
                   <tr>
-                    <td colSpan={4} className="px-4 py-10 text-center text-sm text-muted-foreground">
+                    <td colSpan={3} className="px-4 py-10 text-center text-sm text-muted-foreground">
                       Aún no hay usuarios registrados.
                     </td>
                   </tr>
@@ -461,11 +535,10 @@ function AdminPage() {
         {tab === "picks" && (
         <>
 
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
 
           {[
             { label: "Picks totales", value: stats.total },
-            { label: "Picks VIP", value: stats.vip },
             { label: "Activos", value: stats.activos },
             { label: "ROI promedio", value: `${stats.roi}%` },
           ].map((s) => (
@@ -486,21 +559,6 @@ function AdminPage() {
               className="h-11 w-full rounded-xl border border-border bg-card pr-3 pl-9 text-sm outline-none focus:border-primary"
             />
           </div>
-          <div className="flex gap-2">
-            {(["all", "free", "vip"] as const).map((f) => (
-              <button
-                key={f}
-                onClick={() => setFilter(f)}
-                className={`h-11 rounded-xl border px-4 text-[13px] font-semibold transition-colors ${
-                  filter === f
-                    ? "border-primary bg-primary text-primary-foreground"
-                    : "border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground"
-                }`}
-              >
-                {f === "all" ? "Todos" : f === "free" ? "Free" : "VIP"}
-              </button>
-            ))}
-          </div>
         </div>
 
         <div className="surface mt-4 overflow-x-auto">
@@ -511,7 +569,6 @@ function AdminPage() {
                 <th className="px-4 py-3">Mercado</th>
                 <th className="px-4 py-3">Cuota</th>
                 <th className="px-4 py-3">ROI</th>
-                <th className="px-4 py-3">Tipo</th>
                 <th className="px-4 py-3">Estado</th>
                 <th className="px-4 py-3 text-right">Acciones</th>
               </tr>
@@ -531,17 +588,6 @@ function AdminPage() {
                     className={`px-4 py-3 font-semibold ${Number(p.roi) >= 0 ? "text-success" : "text-destructive"}`}
                   >
                     {Number(p.roi)}%
-                  </td>
-                  <td className="px-4 py-3">
-                    {p.type === "vip" ? (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-primary/15 px-2 py-0.5 text-[11px] font-bold text-primary">
-                        <Crown className="size-3" /> VIP
-                      </span>
-                    ) : (
-                      <span className="rounded-full bg-secondary px-2 py-0.5 text-[11px] font-semibold text-muted-foreground">
-                        Free
-                      </span>
-                    )}
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex gap-2">
@@ -595,7 +641,7 @@ function AdminPage() {
               ))}
               {visible.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="px-4 py-10 text-center text-sm text-muted-foreground">
+                  <td colSpan={6} className="px-4 py-10 text-center text-sm text-muted-foreground">
                     No hay picks que coincidan con tu búsqueda.
                   </td>
                 </tr>
@@ -607,6 +653,131 @@ function AdminPage() {
         )}
       </main>
 
+
+      {importOpen && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-4 backdrop-blur-sm sm:items-center">
+          <div className="surface relative max-h-[92vh] w-full max-w-4xl overflow-y-auto p-5 sm:p-6">
+            <button
+              onClick={closeImporter}
+              aria-label="Cerrar importador"
+              className="absolute top-4 right-4 rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            >
+              <X className="size-4" />
+            </button>
+            <div className="flex items-center gap-2 text-lg font-bold">
+              <ImagePlus className="size-5 text-primary" /> Importar picks desde captura
+            </div>
+            <p className="mt-1 pr-8 text-sm text-muted-foreground">
+              Sube una imagen clara, revisa los datos detectados y publica todo en el mismo enlace.
+            </p>
+
+            {importedPicks.length === 0 ? (
+              <div className="mt-5">
+                <label className="flex min-h-48 cursor-pointer flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-secondary/50 p-5 text-center transition-colors hover:border-primary">
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    className="sr-only"
+                    onChange={(e) => chooseImportFile(e.target.files?.[0])}
+                  />
+                  {importPreview ? (
+                    <img
+                      src={importPreview}
+                      alt="Captura de picks seleccionada"
+                      className="max-h-72 max-w-full rounded-xl border border-border object-contain"
+                    />
+                  ) : (
+                    <>
+                      <ImagePlus className="size-9 text-primary" />
+                      <span className="mt-3 text-sm font-semibold">Selecciona una captura</span>
+                      <span className="mt-1 text-xs text-muted-foreground">PNG, JPG o WebP · máximo 8 MB</span>
+                    </>
+                  )}
+                </label>
+                {importFile && (
+                  <p className="mt-2 truncate text-center text-xs text-muted-foreground">{importFile.name}</p>
+                )}
+                <button
+                  onClick={() => void analyzeCapture()}
+                  disabled={!importFile || importing}
+                  className="gold-btn mt-5 flex h-11 w-full items-center justify-center gap-2 text-[14px] disabled:opacity-60"
+                >
+                  {importing ? <Loader2 className="size-4 animate-spin" /> : <ImagePlus className="size-4" />}
+                  {importing ? "Leyendo captura…" : "Detectar picks"}
+                </button>
+              </div>
+            ) : (
+              <div className="mt-5">
+                <div className="rounded-xl border border-primary/30 bg-primary/10 p-3 text-sm">
+                  <strong>{importedPicks.length} {importedPicks.length === 1 ? "pick detectado" : "picks detectados"}.</strong>{" "}
+                  Corrige lo necesario o elimina cualquier fila antes de publicar.
+                </div>
+                <div className="mt-4 space-y-3">
+                  {importedPicks.map((pick, index) => (
+                    <div key={index} className="rounded-2xl border border-border bg-card p-4">
+                      <div className="mb-3 flex items-center justify-between">
+                        <span className="text-xs font-bold text-primary">Pick {index + 1}</span>
+                        <button
+                          onClick={() => setImportedPicks((prev) => prev.filter((_, i) => i !== index))}
+                          aria-label={`Quitar pick ${index + 1}`}
+                          className="rounded-md border border-border p-2 text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
+                        >
+                          <Trash2 className="size-3.5" />
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-2 gap-3">
+                        <Field label="Liga">
+                          <input value={pick.league} onChange={(e) => updateImported(index, { league: e.target.value })} className={inputCls} />
+                        </Field>
+                        <Field label="Horario">
+                          <input value={pick.event_time} onChange={(e) => updateImported(index, { event_time: e.target.value })} className={inputCls} />
+                        </Field>
+                        <Field label="Partido" full>
+                          <input value={pick.match} onChange={(e) => updateImported(index, { match: e.target.value })} className={inputCls} />
+                        </Field>
+                        <Field label="Mercado" full>
+                          <input value={pick.market} onChange={(e) => updateImported(index, { market: e.target.value })} className={inputCls} />
+                        </Field>
+                        <Field label="Cuota">
+                          <input type="number" min="1.01" step="0.01" value={pick.odds} onChange={(e) => updateImported(index, { odds: Number(e.target.value) })} className={inputCls} />
+                        </Field>
+                        <Field label="Stake">
+                          <input value={pick.stake} onChange={(e) => updateImported(index, { stake: e.target.value })} className={inputCls} />
+                        </Field>
+                        <Field label="Confianza (1-10)">
+                          <input type="number" min="1" max="10" value={pick.confidence} onChange={(e) => updateImported(index, { confidence: Number(e.target.value) })} className={inputCls} />
+                        </Field>
+                        <Field label="ROI (%)">
+                          <input type="number" step="0.1" value={pick.roi} onChange={(e) => updateImported(index, { roi: Number(e.target.value) })} className={inputCls} />
+                        </Field>
+                        <Field label="Análisis" full>
+                          <textarea rows={2} value={pick.analysis} onChange={(e) => updateImported(index, { analysis: e.target.value })} className={`${inputCls} h-auto py-2`} />
+                        </Field>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row">
+                  <button
+                    onClick={() => setImportedPicks([])}
+                    className="h-11 rounded-xl border border-border px-4 text-sm font-semibold text-muted-foreground hover:bg-accent hover:text-foreground"
+                  >
+                    Volver a la captura
+                  </button>
+                  <button
+                    onClick={() => void publishImported()}
+                    disabled={saving}
+                    className="gold-btn flex h-11 flex-1 items-center justify-center gap-2 text-[14px] disabled:opacity-60"
+                  >
+                    {saving ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />}
+                    Publicar {importedPicks.length} {importedPicks.length === 1 ? "pick" : "picks"}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {draft && (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-4 backdrop-blur-sm sm:items-center">
@@ -621,16 +792,6 @@ function AdminPage() {
             <div className="text-lg font-bold">{draft.id ? "Editar pick" : "Nuevo pick"}</div>
 
             <div className="mt-4 grid grid-cols-2 gap-3">
-              <Field label="Tipo">
-                <select
-                  value={draft.type}
-                  onChange={(e) => setDraft({ ...draft, type: e.target.value as PickType })}
-                  className={inputCls}
-                >
-                  <option value="free">Free</option>
-                  <option value="vip">VIP</option>
-                </select>
-              </Field>
               <Field label="Liga">
                 <input
                   value={draft.league}

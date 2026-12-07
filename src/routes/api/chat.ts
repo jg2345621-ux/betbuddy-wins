@@ -36,14 +36,6 @@ export const Route = createFileRoute("/api/chat")({
         });
         const { data: u } = await sb.auth.getUser(token);
         if (!u.user) return new Response("Inicia sesión", { status: 401 });
-        const { data: prof } = await sb
-          .from("profiles")
-          .select("is_vip, subscription_status")
-          .eq("user_id", u.user.id)
-          .maybeSingle();
-        const vip = prof?.is_vip === true || String(prof?.subscription_status).toUpperCase() === "VIP";
-        if (!vip) return new Response("Solo para miembros VIP", { status: 403 });
-
         const gateway = createLovableAiGatewayProvider(key);
         const result = streamText({
           model: gateway("google/gemini-2.5-flash"),

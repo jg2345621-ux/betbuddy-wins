@@ -18,7 +18,7 @@ import {
 } from "@/components/ai-elements/prompt-input";
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { supabase } from "@/integrations/supabase/client";
-import { ChatNav, SignInPrompt, VipOnlyPrompt } from "@/components/chat-nav";
+import { ChatNav, SignInPrompt } from "@/components/chat-nav";
 import {
   deleteThread,
   loadThreadMessages,
@@ -26,7 +26,6 @@ import {
   renameThread,
   saveThreadMessage,
   useSession,
-  useIsVip,
 } from "@/lib/chat-data";
 
 export const Route = createFileRoute("/chat/$threadId")({
@@ -53,7 +52,6 @@ export const Route = createFileRoute("/chat/$threadId")({
 function ThreadPage() {
   const { threadId } = Route.useParams();
   const { userId, ready } = useSession();
-  const isVip = useIsVip(userId);
   const [initial, setInitial] = useState<UIMessage[] | null>(null);
 
   useEffect(() => {
@@ -72,9 +70,7 @@ function ThreadPage() {
       <ChatNav active="ia" />
       {ready && !userId ? (
         <SignInPrompt text="Inicia sesión para chatear con el asistente." />
-      ) : isVip === false ? (
-        <VipOnlyPrompt />
-      ) : initial === null || isVip === null ? (
+      ) : initial === null ? (
         <div className="mt-10 flex justify-center">
           <Loader2 className="size-5 animate-spin text-primary" />
         </div>

@@ -2,22 +2,18 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
   Activity,
-  ArrowUpRight,
   BarChart3,
   Bot,
   Check,
   Crown,
   DollarSign,
-  Eye,
   Flame,
   Layers,
-  Lock,
   LogIn,
   MessageCircle,
   Pencil,
   Plus,
   Shield,
-  Star,
   Target,
   Timer,
   Trash2,
@@ -44,13 +40,13 @@ export const Route = createFileRoute("/")({
       {
         name: "description",
         content:
-          "Comunidad oficial de xsaac: picks free y VIP, bankroll con ROI real, gráfica de profit y chat en vivo. Acceso VIP por $300 MXN.",
+          "Comunidad oficial de xsaac: todos los picks, bankroll con ROI real, gráfica de profit y asistente de gestión de banca.",
       },
       { property: "og:title", content: "XSAAC BANKROLL — Picks verificados" },
       {
         property: "og:description",
         content:
-          "Picks VIP de xsaac, bankroll automatizado con ROI verificado y gráfica de profit en tiempo real.",
+          "Picks oficiales de xsaac, bankroll automatizado con ROI y gráfica de profit en tiempo real.",
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
@@ -59,9 +55,7 @@ export const Route = createFileRoute("/")({
   component: Dashboard,
 });
 
-const VIP_PRICE = 300;
-
-type PickType = "free" | "vip";
+type PickType = "free";
 type ResultType = "win" | "loss" | "pending";
 
 type Pick = {
@@ -136,11 +130,9 @@ function Dashboard() {
   const [tab, setTab] = useState<"picks" | "bankroll" | "chat">("picks");
   const [userId, setUserId] = useState<string | null>(null);
   const [email, setEmail] = useState<string | null>(null);
-  const [isVip, setIsVip] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
   const [picks, setPicks] = useState<Pick[]>([]);
   const [bets, setBets] = useState<BetRow[]>([]);
-  const [showVip, setShowVip] = useState(false);
   const [editing, setEditing] = useState<(Omit<Pick, "id"> & { id?: string }) | null>(null);
 
   const [baseBankroll, setBaseBankroll] = useState(BASE_BANKROLL);
@@ -157,7 +149,7 @@ function Dashboard() {
   const syncProfile = useCallback(async (uid: string, userEmail: string | null) => {
     const { data } = await supabase
       .from("profiles")
-      .select("is_vip,subscription_status,bankroll_total")
+      .select("bankroll_total")
       .eq("user_id", uid)
       .maybeSingle();
 
@@ -166,17 +158,11 @@ function Dashboard() {
         {
           user_id: uid,
           email: userEmail,
-          subscription_status: "FREE",
-          is_vip: false,
           bankroll_total: 500,
         },
         { onConflict: "user_id" },
       );
-      setIsVip(false);
     } else {
-      const vip =
-        data.is_vip === true || String(data.subscription_status).toUpperCase() === "VIP";
-      setIsVip(vip);
       if (userEmail) {
         await supabase.from("profiles").update({ email: userEmail }).eq("user_id", uid);
       }
@@ -196,7 +182,6 @@ function Dashboard() {
       setEmail(session?.user.email ?? null);
       if (uid) void syncProfile(uid, session?.user.email ?? null);
       else {
-        setIsVip(false);
         setIsAdmin(false);
         setBets([]);
         setBaseBankroll(readLocalBankroll(null));
@@ -281,10 +266,6 @@ function Dashboard() {
 
   /* ---------- acciones ---------- */
   const addToBankroll = async (pick: Pick) => {
-    if (pick.type === "vip" && !isVip) {
-      setShowVip(true);
-      return;
-    }
     if (!userId) {
       toast.info("Inicia sesión para guardar tus apuestas");
       return;
@@ -372,10 +353,6 @@ function Dashboard() {
   );
 
   const toggleParlayPick = (pick: Pick) => {
-    if (pick.type === "vip" && !isVip) {
-      setShowVip(true);
-      return;
-    }
     setParlayIds((prev) =>
       prev.includes(pick.id) ? prev.filter((id) => id !== pick.id) : [...prev, pick.id],
     );
@@ -463,19 +440,13 @@ function Dashboard() {
   };
 
 
-  const requestVip = () => {
-    toast.info("Contacta a xsaac para activar tu VIP", {
-      description: `El acceso VIP de $${VIP_PRICE} MXN lo activa xsaac manualmente tras confirmar tu pago.`,
-    });
-  };
-
-
   const savePick = async () => {
     if (!editing) return;
     const { id, ...payload } = editing;
+    const cleanPayload = { ...payload, type: "free" as const };
     const res = id
-      ? await supabase.from("picks").update(payload).eq("id", id)
-      : await supabase.from("picks").insert(payload);
+      ? await supabase.from("picks").update(cleanPayload).eq("id", id)
+      : await supabase.from("picks").insert(cleanPayload);
     if (res.error) {
       toast.error("No se pudo guardar el pick");
       return;
@@ -561,11 +532,6 @@ function Dashboard() {
                   <span className="max-w-[10ch] truncate font-medium">
                     {email?.split("@")[0] ?? "usuario"}
                   </span>
-                  {isVip && (
-                    <span className="gold-btn rounded-full px-1.5 py-0.5 text-[9px] font-bold">
-                      VIP
-                    </span>
-                  )}
                 </div>
                 <button
                   aria-label="Cerrar sesión"
@@ -626,7 +592,6 @@ function Dashboard() {
               </span>
               <Activity className="size-4 text-muted-foreground" />
             </div>
-            <VipBlur locked={!isVip} onUnlock={requestVip}>
             <div
               className={`mt-2 text-[22px] font-bold tracking-tight ${stats.totalProfit >= 0 ? "text-success" : "text-destructive"}`}
             >
@@ -637,7 +602,6 @@ function Dashboard() {
               ROI {stats.roi > 0 ? "+" : ""}
               {stats.roi}%
             </div>
-            </VipBlur>
           </div>
           <div className="surface p-4 sm:p-5">
             <div className="flex items-center justify-between">
@@ -646,12 +610,10 @@ function Dashboard() {
               </span>
               <Target className="size-4 text-muted-foreground" />
             </div>
-            <VipBlur locked={!isVip} onUnlock={requestVip}>
             <div className="mt-2 text-[22px] font-bold tracking-tight">{stats.winRate}%</div>
             <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-secondary">
               <div className="h-full bg-success" style={{ width: `${stats.winRate}%` }} />
             </div>
-            </VipBlur>
           </div>
           <div className="surface p-4 sm:p-5">
             <div className="flex items-center justify-between">
@@ -660,7 +622,6 @@ function Dashboard() {
               </span>
               <BarChart3 className="size-4 text-muted-foreground" />
             </div>
-            <VipBlur locked={!isVip} onUnlock={requestVip}>
             <div className="mt-2 text-[22px] font-bold tracking-tight text-primary">
               {stats.roi > 0 ? "+" : ""}
               {stats.roi}%
@@ -668,7 +629,6 @@ function Dashboard() {
             <div className="mt-1 text-[11px] text-muted-foreground">
               {stats.count} apuestas registradas
             </div>
-            </VipBlur>
           </div>
         </div>
 
@@ -758,25 +718,18 @@ function Dashboard() {
 
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
               {picks.map((pick) => {
-                const locked = pick.type === "vip" && !isVip;
                 return (
                   <div key={pick.id} className="surface group relative overflow-hidden">
                     <div className="flex items-center justify-between p-4">
                       <div className="flex items-center gap-2">
                         <span
-                          className={`rounded-full border px-2.5 py-1 text-[10px] font-extrabold tracking-wide ${
-                            pick.type === "vip"
-                              ? "gold-btn border-transparent"
-                              : "border-border bg-secondary text-muted-foreground"
-                          }`}
+                          className="rounded-full border border-border bg-secondary px-2.5 py-1 text-[10px] font-extrabold tracking-wide text-muted-foreground"
                         >
                           {pick.league}
                         </span>
-                        {pick.type === "vip" && (
-                          <span className="flex items-center gap-1 text-[10px] font-bold text-primary">
-                            <Crown className="size-3" /> PICK OFICIAL DE XSAAC
-                          </span>
-                        )}
+                        <span className="flex items-center gap-1 text-[10px] font-bold text-primary">
+                          <Crown className="size-3" /> PICK OFICIAL DE XSAAC
+                        </span>
                       </div>
                       <div className="flex items-center gap-2">
                         <span className="text-[11px] text-muted-foreground">{pick.event_time}</span>
@@ -807,7 +760,7 @@ function Dashboard() {
                       </div>
 
                       <div
-                        className={`mt-3 rounded-xl border border-border bg-secondary p-3 text-[12.5px] leading-relaxed text-muted-foreground ${locked ? "select-none blur-[5px]" : ""}`}
+                        className="mt-3 rounded-xl border border-border bg-secondary p-3 text-[12.5px] leading-relaxed text-muted-foreground"
                       >
                         <div className="mb-1 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide">
                           <Flame className="size-3.5 text-warning" /> Análisis exclusivo
@@ -815,7 +768,7 @@ function Dashboard() {
                         {pick.analysis}
                       </div>
 
-                      <div className={`mt-3 grid grid-cols-2 gap-2 ${locked ? "select-none blur-[6px]" : ""}`}>
+                      <div className="mt-3 grid grid-cols-2 gap-2">
                         <div className="rounded-xl border border-border bg-secondary p-2.5">
                           <div className="text-[10px] font-semibold uppercase text-muted-foreground">
                             Stake sugerido
@@ -836,18 +789,12 @@ function Dashboard() {
                           className={`mt-4 flex h-11 w-full items-center justify-center gap-2 rounded-xl border text-[13px] font-semibold transition ${
                             parlayIds.includes(pick.id)
                               ? "gold-btn border-transparent"
-                              : locked
-                                ? "border-border bg-secondary text-muted-foreground"
-                                : "border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground"
+                              : "border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground"
                           }`}
                         >
                           {parlayIds.includes(pick.id) ? (
                             <>
                               <Check className="size-4" /> En el parlay
-                            </>
-                          ) : locked ? (
-                            <>
-                              <Lock className="size-4" /> Pick VIP bloqueado
                             </>
                           ) : (
                             <>
@@ -882,37 +829,6 @@ function Dashboard() {
                       )}
                     </div>
 
-                    {locked && (
-                      <div className="absolute inset-0 z-10 flex flex-col items-center justify-center rounded-[22px] bg-black/85 p-6 text-center backdrop-blur-[20px]">
-                        <div className="absolute left-4 right-4 top-4 flex items-center justify-between">
-                          <div className="flex items-center gap-1.5 rounded-full border border-success/40 bg-success/15 px-3 py-1 text-[11px] font-extrabold text-success">
-                            <Star className="size-3.5" /> ROI +{pick.roi}% VERIFICADO
-                          </div>
-
-                          <Lock className="size-4 text-muted-foreground" />
-                        </div>
-                        <div className="grid size-12 place-items-center rounded-2xl border border-border bg-secondary">
-                          <Lock className="size-6" />
-                        </div>
-                        <div className="mt-4 text-[18px] font-extrabold tracking-tight">
-                          Pick VIP bloqueado
-                        </div>
-                        <div className="mt-1 max-w-[26ch] text-[13px] leading-snug text-muted-foreground">
-                          Desbloquea todos los picks de xsaac por ${VIP_PRICE} MXN.
-                        </div>
-                        <div className="mt-3 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                          <Eye className="size-3.5" /> Acceso inmediato tras activar
-                        </div>
-                        <button
-                          onClick={() => setShowVip(true)}
-                          className="mt-5 flex h-11 items-center gap-2 rounded-full bg-[#FFD60A] px-6 text-[13px] font-extrabold text-black transition hover:brightness-110"
-                        >
-                          <Crown className="size-4" /> Desbloquear por ${VIP_PRICE} MXN
-                          <ArrowUpRight className="size-4" />
-                        </button>
-
-                      </div>
-                    )}
                   </div>
                 );
               })}
@@ -1119,7 +1035,6 @@ function Dashboard() {
                 <div className="mt-1 text-[12px] text-muted-foreground">
                   Curva acumulada calculada con tus apuestas reales
                 </div>
-                <VipBlur locked={!isVip} onUnlock={requestVip}>
                 <div className="mt-4 h-[220px]">
                   <ResponsiveContainer width="100%" height="100%">
                     <AreaChart data={chartData} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}>
@@ -1163,23 +1078,6 @@ function Dashboard() {
                     </AreaChart>
                   </ResponsiveContainer>
                 </div>
-                </VipBlur>
-              </div>
-
-              <div className="surface p-5">
-                <div className="flex items-center gap-2 font-extrabold tracking-tight">
-                  <Crown className="size-5 text-primary" /> Pase VIP de xsaac
-                </div>
-                <div className="mt-2 text-[13px] leading-snug text-muted-foreground">
-                  Acceso completo a los picks oficiales, análisis y sala VIP por{" "}
-                  <span className="font-bold text-primary">${VIP_PRICE} MXN</span>.
-                </div>
-                <button
-                  onClick={() => setShowVip(true)}
-                  className="gold-btn mt-4 h-10 w-full px-4 text-[13px]"
-                >
-                  {isVip ? "Tu VIP está activo" : `Activar por $${VIP_PRICE} MXN`}
-                </button>
               </div>
             </div>
           </div>
@@ -1241,68 +1139,6 @@ function Dashboard() {
         </div>
       )}
 
-      {/* MODAL VIP */}
-      {showVip && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div className="absolute inset-0 bg-black/70 backdrop-blur-md" onClick={() => setShowVip(false)} />
-          <div className="surface relative w-full max-w-[520px] overflow-hidden p-6 sm:p-7">
-            <div className="flex items-start justify-between gap-4">
-              <div className="gold-btn grid size-11 place-items-center rounded-2xl">
-                <Crown className="size-6" />
-              </div>
-              <button
-                aria-label="Cerrar"
-                onClick={() => setShowVip(false)}
-                className="grid size-9 place-items-center rounded-full border border-border bg-secondary hover:bg-accent"
-              >
-                <X className="size-4" />
-              </button>
-            </div>
-
-            <h2 className="mt-5 text-[24px] font-extrabold leading-tight tracking-tight">
-              VIP ADD-ON de xsaac por <span className="gold-text">${VIP_PRICE} MXN</span>
-            </h2>
-            <p className="mt-2 text-[13px] text-muted-foreground">
-              Un solo pago de ${VIP_PRICE} MXN con acceso total durante 30 días.
-            </p>
-
-            <div className="mt-5 grid gap-2.5">
-              {[
-                `Todos los picks oficiales de xsaac incluidos en los $${VIP_PRICE} MXN`,
-                "Bankroll con profit, ROI y gráfica real verificada",
-                "Análisis completo y stake sugerido en cada pick",
-                "Sala privada de la comunidad VIP",
-              ].map((txt) => (
-                <div key={txt} className="flex items-start gap-2.5 text-[13px] leading-snug">
-                  <span className="mt-0.5 grid size-5 place-items-center rounded-full bg-secondary text-success">
-                    <Check className="size-3.5" />
-                  </span>
-                  <span>{txt}</span>
-                </div>
-              ))}
-            </div>
-
-            <div className="mt-5 flex h-12 items-center justify-between rounded-full border border-border bg-secondary px-4 text-[13px] font-bold">
-              <span className="text-muted-foreground">Total a pagar</span>
-              <span className="text-primary">${VIP_PRICE} MXN</span>
-            </div>
-
-            <button
-              onClick={requestVip}
-              disabled={isVip}
-              className="gold-btn mt-5 flex h-[52px] w-full items-center justify-center gap-2 text-[15px] font-extrabold disabled:opacity-60"
-            >
-              <Zap className="size-5" />
-              {isVip ? "VIP activo" : `Desbloquear por $${VIP_PRICE} MXN`}
-            </button>
-            <div className="mt-3 text-center text-[11px] text-muted-foreground">
-              El acceso VIP lo activa xsaac después de confirmar tu pago.
-
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* MODAL ADMIN PICK */}
       {editing && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
@@ -1320,17 +1156,6 @@ function Dashboard() {
             </div>
 
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
-              <label className="text-xs font-semibold text-muted-foreground">
-                Tipo
-                <select
-                  className="field mt-1"
-                  value={editing.type}
-                  onChange={(e) => setEditing({ ...editing, type: e.target.value as PickType })}
-                >
-                  <option value="free">Free</option>
-                  <option value="vip">VIP</option>
-                </select>
-              </label>
               <label className="text-xs font-semibold text-muted-foreground">
                 Liga
                 <input
@@ -1438,28 +1263,3 @@ function Dashboard() {
   );
 }
 
-function VipBlur({
-  locked,
-  onUnlock,
-  children,
-}: {
-  locked: boolean;
-  onUnlock: () => void;
-  children: React.ReactNode;
-}) {
-  if (!locked) return <>{children}</>;
-  return (
-    <div className="relative">
-      <div className="pointer-events-none select-none blur-md" aria-hidden>
-        {children}
-      </div>
-      <button
-        type="button"
-        onClick={onUnlock}
-        className="absolute inset-0 flex items-center justify-center gap-1.5 text-[12px] font-semibold text-primary"
-      >
-        <Lock className="size-3.5" /> Solo VIP
-      </button>
-    </div>
-  );
-}
