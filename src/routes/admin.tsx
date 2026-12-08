@@ -55,6 +55,7 @@ type Pick = {
   verified: boolean;
   is_active: boolean;
   created_at: string;
+  result?: string;
 };
 
 type Draft = Omit<Pick, "id" | "created_at"> & { id?: string };
@@ -109,7 +110,6 @@ function AdminPage() {
   const [importPreview, setImportPreview] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [importedPicks, setImportedPicks] = useState<Draft[]>([]);
-
 
   useEffect(() => {
     let alive = true;
@@ -261,7 +261,10 @@ function AdminPage() {
       }));
       setImportedPicks(rows);
       if (rows.length === 0) toast.info("No encontré picks en la captura");
-      else toast.success(`${rows.length} ${rows.length === 1 ? "pick detectado" : "picks detectados"}. Revísalos antes de publicar.`);
+      else
+        toast.success(
+          `${rows.length} ${rows.length === 1 ? "pick detectado" : "picks detectados"}. Revísalos antes de publicar.`,
+        );
     } catch {
       toast.error("No se pudo conectar con el lector de capturas");
     } finally {
@@ -275,12 +278,19 @@ function AdminPage() {
 
   const publishImported = async () => {
     if (importedPicks.length === 0 || saving) return;
-    if (importedPicks.some((p) => !p.match.trim() || !p.market.trim() || !Number.isFinite(p.odds) || p.odds < 1.01)) {
+    if (
+      importedPicks.some(
+        (p) => !p.match.trim() || !p.market.trim() || !Number.isFinite(p.odds) || p.odds < 1.01,
+      )
+    ) {
       toast.error("Revisa partido, mercado y cuota de cada pick");
       return;
     }
     setSaving(true);
-    const payload = importedPicks.map(({ id: _id, ...pick }) => ({ ...pick, type: "free" as const }));
+    const payload = importedPicks.map(({ id: _id, ...pick }) => ({
+      ...pick,
+      type: "free" as const,
+    }));
     const { error } = await supabase.from("picks").insert(payload);
     setSaving(false);
     if (error) {
@@ -299,7 +309,6 @@ function AdminPage() {
     void loadUsers();
     void loadOldBets();
   }, [isAdmin, load, loadUsers, loadOldBets]);
-
 
   const save = async () => {
     if (!draft) return;
@@ -460,7 +469,9 @@ function AdminPage() {
                 {profiles.map((u) => (
                   <tr key={u.user_id} className="border-b border-border/60 last:border-0">
                     <td className="px-4 py-3 font-semibold">{u.email ?? u.display_name}</td>
-                    <td className="px-4 py-3">${Number(u.bankroll_total ?? 0).toLocaleString("es-MX")}</td>
+                    <td className="px-4 py-3">
+                      ${Number(u.bankroll_total ?? 0).toLocaleString("es-MX")}
+                    </td>
                     <td className="px-4 py-3">
                       <button
                         type="button"
@@ -478,7 +489,10 @@ function AdminPage() {
                 ))}
                 {profiles.length === 0 && (
                   <tr>
-                    <td colSpan={3} className="px-4 py-10 text-center text-sm text-muted-foreground">
+                    <td
+                      colSpan={3}
+                      className="px-4 py-10 text-center text-sm text-muted-foreground"
+                    >
                       Aún no hay usuarios registrados.
                     </td>
                   </tr>
@@ -522,7 +536,10 @@ function AdminPage() {
                 ))}
                 {oldBets.length === 0 && (
                   <tr>
-                    <td colSpan={5} className="px-4 py-10 text-center text-sm text-muted-foreground">
+                    <td
+                      colSpan={5}
+                      className="px-4 py-10 text-center text-sm text-muted-foreground"
+                    >
                       No hay picks registrados.
                     </td>
                   </tr>
@@ -533,126 +550,161 @@ function AdminPage() {
         )}
 
         {tab === "picks" && (
-        <>
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-
-          {[
-            { label: "Picks totales", value: stats.total },
-            { label: "Activos", value: stats.activos },
-            { label: "ROI promedio", value: `${stats.roi}%` },
-          ].map((s) => (
-            <div key={s.label} className="surface p-4">
-              <div className="text-[11px] text-muted-foreground">{s.label}</div>
-              <div className="mt-1 text-2xl font-bold tracking-tight">{s.value}</div>
-            </div>
-          ))}
-        </div>
-
-        <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:items-center">
-          <div className="relative flex-1">
-            <Search className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-            <input
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder="Buscar partido, liga o mercado…"
-              className="h-11 w-full rounded-xl border border-border bg-card pr-3 pl-9 text-sm outline-none focus:border-primary"
-            />
-          </div>
-        </div>
-
-        <div className="surface mt-4 overflow-x-auto">
-          <table className="w-full min-w-[860px] text-left text-sm">
-            <thead className="border-b border-border text-[11px] tracking-wide text-muted-foreground uppercase">
-              <tr>
-                <th className="px-4 py-3">Partido</th>
-                <th className="px-4 py-3">Mercado</th>
-                <th className="px-4 py-3">Cuota</th>
-                <th className="px-4 py-3">ROI</th>
-                <th className="px-4 py-3">Estado</th>
-                <th className="px-4 py-3 text-right">Acciones</th>
-              </tr>
-            </thead>
-            <tbody>
-              {visible.map((p) => (
-                <tr key={p.id} className="border-b border-border/60 last:border-0">
-                  <td className="px-4 py-3">
-                    <div className="font-semibold">{p.match || "—"}</div>
-                    <div className="text-[11px] text-muted-foreground">
-                      {p.league} {p.event_time && `· ${p.event_time}`}
-                    </div>
-                  </td>
-                  <td className="px-4 py-3 text-muted-foreground">{p.market}</td>
-                  <td className="px-4 py-3 font-bold">{Number(p.odds).toFixed(2)}</td>
-                  <td
-                    className={`px-4 py-3 font-semibold ${Number(p.roi) >= 0 ? "text-success" : "text-destructive"}`}
-                  >
-                    {Number(p.roi)}%
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="flex gap-2">
-                      <button
-                        onClick={() => void toggle(p, "is_active")}
-                        title={p.is_active ? "Activo" : "Oculto"}
-                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors ${
-                          p.is_active
-                            ? "border-success/40 text-success"
-                            : "border-border text-muted-foreground"
-                        }`}
-                      >
-                        {p.is_active ? <Eye className="size-3" /> : <EyeOff className="size-3" />}
-                        {p.is_active ? "Activo" : "Oculto"}
-                      </button>
-                      <button
-                        onClick={() => void toggle(p, "verified")}
-                        title="Verificado"
-                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors ${
-                          p.verified
-                            ? "border-primary/40 text-primary"
-                            : "border-border text-muted-foreground"
-                        }`}
-                      >
-                        <Check className="size-3" /> Verificado
-                      </button>
-                    </div>
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="flex justify-end gap-2">
-                      <button
-                        onClick={() => {
-                          const { id, created_at, ...rest } = p;
-                          setDraft({ ...rest, id });
-                        }}
-                        aria-label="Editar"
-                        className="rounded-md border border-border p-2 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                      >
-                        <Pencil className="size-3.5" />
-                      </button>
-                      <button
-                        onClick={() => void remove(p)}
-                        aria-label="Eliminar"
-                        className="rounded-md border border-border p-2 text-muted-foreground transition-colors hover:bg-destructive/15 hover:text-destructive"
-                      >
-                        <Trash2 className="size-3.5" />
-                      </button>
-                    </div>
-                  </td>
-                </tr>
+          <>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              {[
+                { label: "Picks totales", value: stats.total },
+                { label: "Activos", value: stats.activos },
+                { label: "ROI promedio", value: `${stats.roi}%` },
+              ].map((s) => (
+                <div key={s.label} className="surface p-4">
+                  <div className="text-[11px] text-muted-foreground">{s.label}</div>
+                  <div className="mt-1 text-2xl font-bold tracking-tight">{s.value}</div>
+                </div>
               ))}
-              {visible.length === 0 && (
-                <tr>
-                  <td colSpan={6} className="px-4 py-10 text-center text-sm text-muted-foreground">
-                    No hay picks que coincidan con tu búsqueda.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-        </>
+            </div>
+
+            <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:items-center">
+              <div className="relative flex-1">
+                <Search className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+                <input
+                  value={q}
+                  onChange={(e) => setQ(e.target.value)}
+                  placeholder="Buscar partido, liga o mercado…"
+                  className="h-11 w-full rounded-xl border border-border bg-card pr-3 pl-9 text-sm outline-none focus:border-primary"
+                />
+              </div>
+            </div>
+
+            <div className="surface mt-4 overflow-x-auto">
+              <table className="w-full min-w-[860px] text-left text-sm">
+                <thead className="border-b border-border text-[11px] tracking-wide text-muted-foreground uppercase">
+                  <tr>
+                    <th className="px-4 py-3">Partido</th>
+                    <th className="px-4 py-3">Mercado</th>
+                    <th className="px-4 py-3">Cuota</th>
+                    <th className="px-4 py-3">ROI</th>
+                    <th className="px-4 py-3">Estado</th>
+                    <th className="px-4 py-3 text-right">Acciones</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visible.map((p) => (
+                    <tr key={p.id} className="border-b border-border/60 last:border-0">
+                      <td className="px-4 py-3">
+                        <div className="font-semibold">{p.match || "—"}</div>
+                        <div className="text-[11px] text-muted-foreground">
+                          {p.league} {p.event_time && `· ${p.event_time}`}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-muted-foreground">{p.market}</td>
+                      <td className="px-4 py-3 font-bold">{Number(p.odds).toFixed(2)}</td>
+                      <td
+                        className={`px-4 py-3 font-semibold ${Number(p.roi) >= 0 ? "text-success" : "text-destructive"}`}
+                      >
+                        {Number(p.roi)}%
+                      </td>
+                      <td className="px-4 py-3">
+                        <label className="mb-2 block text-[11px] text-muted-foreground">
+                          Resultado confirmado
+                          <select
+                            aria-label={`Resultado de ${p.match}`}
+                            value={p.result ?? "pending"}
+                            className="ml-2 rounded border border-border bg-secondary p-1"
+                            onChange={async (e) => {
+                              const result = e.target.value;
+                              if (
+                                !confirm(
+                                  "¿Confirmar este resultado? Se actualizarán las apuestas seguidas.",
+                                )
+                              )
+                                return;
+                              const { error } = await supabase
+                                .from("picks")
+                                .update({ result })
+                                .eq("id", p.id);
+                              if (error) toast.error("No se pudo confirmar el resultado");
+                              else {
+                                await load();
+                                toast.success("Resultado confirmado y apuestas actualizadas");
+                              }
+                            }}
+                          >
+                            <option value="pending">Pendiente</option>
+                            <option value="win">Win</option>
+                            <option value="loss">Loss</option>
+                            <option value="void">Nulo</option>
+                          </select>
+                        </label>
+                        <div className="flex gap-2">
+                          <button
+                            onClick={() => void toggle(p, "is_active")}
+                            title={p.is_active ? "Activo" : "Oculto"}
+                            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors ${
+                              p.is_active
+                                ? "border-success/40 text-success"
+                                : "border-border text-muted-foreground"
+                            }`}
+                          >
+                            {p.is_active ? (
+                              <Eye className="size-3" />
+                            ) : (
+                              <EyeOff className="size-3" />
+                            )}
+                            {p.is_active ? "Activo" : "Oculto"}
+                          </button>
+                          <button
+                            onClick={() => void toggle(p, "verified")}
+                            title="Verificado"
+                            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors ${
+                              p.verified
+                                ? "border-primary/40 text-primary"
+                                : "border-border text-muted-foreground"
+                            }`}
+                          >
+                            <Check className="size-3" /> Verificado
+                          </button>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="flex justify-end gap-2">
+                          <button
+                            onClick={() => {
+                              const { id, created_at, ...rest } = p;
+                              setDraft({ ...rest, id });
+                            }}
+                            aria-label="Editar"
+                            className="rounded-md border border-border p-2 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                          >
+                            <Pencil className="size-3.5" />
+                          </button>
+                          <button
+                            onClick={() => void remove(p)}
+                            aria-label="Eliminar"
+                            className="rounded-md border border-border p-2 text-muted-foreground transition-colors hover:bg-destructive/15 hover:text-destructive"
+                          >
+                            <Trash2 className="size-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {visible.length === 0 && (
+                    <tr>
+                      <td
+                        colSpan={6}
+                        className="px-4 py-10 text-center text-sm text-muted-foreground"
+                      >
+                        No hay picks que coincidan con tu búsqueda.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </main>
-
 
       {importOpen && (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-4 backdrop-blur-sm sm:items-center">
@@ -690,26 +742,37 @@ function AdminPage() {
                     <>
                       <ImagePlus className="size-9 text-primary" />
                       <span className="mt-3 text-sm font-semibold">Selecciona una captura</span>
-                      <span className="mt-1 text-xs text-muted-foreground">PNG, JPG o WebP · máximo 8 MB</span>
+                      <span className="mt-1 text-xs text-muted-foreground">
+                        PNG, JPG o WebP · máximo 8 MB
+                      </span>
                     </>
                   )}
                 </label>
                 {importFile && (
-                  <p className="mt-2 truncate text-center text-xs text-muted-foreground">{importFile.name}</p>
+                  <p className="mt-2 truncate text-center text-xs text-muted-foreground">
+                    {importFile.name}
+                  </p>
                 )}
                 <button
                   onClick={() => void analyzeCapture()}
                   disabled={!importFile || importing}
                   className="gold-btn mt-5 flex h-11 w-full items-center justify-center gap-2 text-[14px] disabled:opacity-60"
                 >
-                  {importing ? <Loader2 className="size-4 animate-spin" /> : <ImagePlus className="size-4" />}
+                  {importing ? (
+                    <Loader2 className="size-4 animate-spin" />
+                  ) : (
+                    <ImagePlus className="size-4" />
+                  )}
                   {importing ? "Leyendo captura…" : "Detectar picks"}
                 </button>
               </div>
             ) : (
               <div className="mt-5">
                 <div className="rounded-xl border border-primary/30 bg-primary/10 p-3 text-sm">
-                  <strong>{importedPicks.length} {importedPicks.length === 1 ? "pick detectado" : "picks detectados"}.</strong>{" "}
+                  <strong>
+                    {importedPicks.length}{" "}
+                    {importedPicks.length === 1 ? "pick detectado" : "picks detectados"}.
+                  </strong>{" "}
                   Corrige lo necesario o elimina cualquier fila antes de publicar.
                 </div>
                 <div className="mt-4 space-y-3">
@@ -718,7 +781,9 @@ function AdminPage() {
                       <div className="mb-3 flex items-center justify-between">
                         <span className="text-xs font-bold text-primary">Pick {index + 1}</span>
                         <button
-                          onClick={() => setImportedPicks((prev) => prev.filter((_, i) => i !== index))}
+                          onClick={() =>
+                            setImportedPicks((prev) => prev.filter((_, i) => i !== index))
+                          }
                           aria-label={`Quitar pick ${index + 1}`}
                           className="rounded-md border border-border p-2 text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
                         >
@@ -727,31 +792,80 @@ function AdminPage() {
                       </div>
                       <div className="grid grid-cols-2 gap-3">
                         <Field label="Liga">
-                          <input value={pick.league} onChange={(e) => updateImported(index, { league: e.target.value })} className={inputCls} />
+                          <input
+                            value={pick.league}
+                            onChange={(e) => updateImported(index, { league: e.target.value })}
+                            className={inputCls}
+                          />
                         </Field>
                         <Field label="Horario">
-                          <input value={pick.event_time} onChange={(e) => updateImported(index, { event_time: e.target.value })} className={inputCls} />
+                          <input
+                            value={pick.event_time}
+                            onChange={(e) => updateImported(index, { event_time: e.target.value })}
+                            className={inputCls}
+                          />
                         </Field>
                         <Field label="Partido" full>
-                          <input value={pick.match} onChange={(e) => updateImported(index, { match: e.target.value })} className={inputCls} />
+                          <input
+                            value={pick.match}
+                            onChange={(e) => updateImported(index, { match: e.target.value })}
+                            className={inputCls}
+                          />
                         </Field>
                         <Field label="Mercado" full>
-                          <input value={pick.market} onChange={(e) => updateImported(index, { market: e.target.value })} className={inputCls} />
+                          <input
+                            value={pick.market}
+                            onChange={(e) => updateImported(index, { market: e.target.value })}
+                            className={inputCls}
+                          />
                         </Field>
                         <Field label="Cuota">
-                          <input type="number" min="1.01" step="0.01" value={pick.odds} onChange={(e) => updateImported(index, { odds: Number(e.target.value) })} className={inputCls} />
+                          <input
+                            type="number"
+                            min="1.01"
+                            step="0.01"
+                            value={pick.odds}
+                            onChange={(e) =>
+                              updateImported(index, { odds: Number(e.target.value) })
+                            }
+                            className={inputCls}
+                          />
                         </Field>
                         <Field label="Stake">
-                          <input value={pick.stake} onChange={(e) => updateImported(index, { stake: e.target.value })} className={inputCls} />
+                          <input
+                            value={pick.stake}
+                            onChange={(e) => updateImported(index, { stake: e.target.value })}
+                            className={inputCls}
+                          />
                         </Field>
                         <Field label="Confianza (1-10)">
-                          <input type="number" min="1" max="10" value={pick.confidence} onChange={(e) => updateImported(index, { confidence: Number(e.target.value) })} className={inputCls} />
+                          <input
+                            type="number"
+                            min="1"
+                            max="10"
+                            value={pick.confidence}
+                            onChange={(e) =>
+                              updateImported(index, { confidence: Number(e.target.value) })
+                            }
+                            className={inputCls}
+                          />
                         </Field>
                         <Field label="ROI (%)">
-                          <input type="number" step="0.1" value={pick.roi} onChange={(e) => updateImported(index, { roi: Number(e.target.value) })} className={inputCls} />
+                          <input
+                            type="number"
+                            step="0.1"
+                            value={pick.roi}
+                            onChange={(e) => updateImported(index, { roi: Number(e.target.value) })}
+                            className={inputCls}
+                          />
                         </Field>
                         <Field label="Análisis" full>
-                          <textarea rows={2} value={pick.analysis} onChange={(e) => updateImported(index, { analysis: e.target.value })} className={`${inputCls} h-auto py-2`} />
+                          <textarea
+                            rows={2}
+                            value={pick.analysis}
+                            onChange={(e) => updateImported(index, { analysis: e.target.value })}
+                            className={`${inputCls} h-auto py-2`}
+                          />
                         </Field>
                       </div>
                     </div>
@@ -769,7 +883,11 @@ function AdminPage() {
                     disabled={saving}
                     className="gold-btn flex h-11 flex-1 items-center justify-center gap-2 text-[14px] disabled:opacity-60"
                   >
-                    {saving ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />}
+                    {saving ? (
+                      <Loader2 className="size-4 animate-spin" />
+                    ) : (
+                      <Check className="size-4" />
+                    )}
                     Publicar {importedPicks.length} {importedPicks.length === 1 ? "pick" : "picks"}
                   </button>
                 </div>

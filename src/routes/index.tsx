@@ -32,6 +32,13 @@ import {
 } from "recharts";
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabase";
+import {
+  bankAnalytics,
+  betProfit,
+  suggestedStake,
+  isBankPaused,
+  type BankBet,
+} from "@/lib/bank-analytics";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -56,7 +63,7 @@ export const Route = createFileRoute("/")({
 });
 
 type PickType = "free";
-type ResultType = "win" | "loss" | "pending";
+type ResultType = "win" | "loss" | "pending" | "void";
 
 type Pick = {
   id: string;
@@ -72,15 +79,17 @@ type Pick = {
   event_time: string;
   verified: boolean;
   is_active: boolean;
+  result?: ResultType;
 };
 
-type BetRow = {
-  id: string;
-  event: string;
-  odds: number;
-  stake: number;
-  result: ResultType;
-  created_at: string;
+type BetRow = BankBet;
+type BankControl = {
+  base_bankroll: number;
+  stop_loss_pct: number;
+  unit_pct: number;
+  cycle_bankroll: number;
+  cycle_started_at: string;
+  paused_until: string | null;
 };
 
 const BASE_BANKROLL = 500;
@@ -120,11 +129,7 @@ const emptyPick = (): Omit<Pick, "id"> => ({
   is_active: true,
 });
 
-function profitOf(bet: BetRow) {
-  if (bet.result === "win") return Math.round(bet.stake * (bet.odds - 1));
-  if (bet.result === "loss") return -bet.stake;
-  return 0;
-}
+const profitOf = betProfit;
 
 function Dashboard() {
   const [tab, setTab] = useState<"picks" | "bankroll" | "chat">("picks");
@@ -142,38 +147,73 @@ function Dashboard() {
   const [parlayIds, setParlayIds] = useState<string[]>([]);
   const [parlayStake, setParlayStake] = useState("50");
 
-
+  const [control, setControl] = useState<BankControl | null>(null);
+  const [following, setFollowing] = useState(false);
+  const [riskInput, setRiskInput] = useState("10");
+  const [unitInput, setUnitInput] = useState("2");
+  const paused = isBankPaused(control?.paused_until);
   const signedIn = Boolean(userId);
-
-  /* ---------- sesión + perfil ---------- */
-  const syncProfile = useCallback(async (uid: string, userEmail: string | null) => {
-    const { data } = await supabase
-      .from("profiles")
-      .select("bankroll_total")
+  const loadControl = useCallback(async (uid: string) => {
+    const { data, error } = await supabase
+      .from("bank_controls")
+      .select("*")
       .eq("user_id", uid)
       .maybeSingle();
-
-    if (!data) {
-      await supabase.from("profiles").upsert(
-        {
-          user_id: uid,
-          email: userEmail,
-          bankroll_total: 500,
-        },
-        { onConflict: "user_id" },
-      );
-    } else {
-      if (userEmail) {
-        await supabase.from("profiles").update({ email: userEmail }).eq("user_id", uid);
-      }
+    if (error) {
+      toast.error("No se pudo cargar la protección de banca");
+      return;
     }
-    setBaseBankroll(readLocalBankroll(userEmail));
-
-    const { data: roles } = await supabase.from("user_roles").select("role").eq("user_id", uid);
-    setIsAdmin(Boolean(roles?.some((r) => r.role === "admin")));
+    if (data) {
+      setControl(data);
+      setBaseBankroll(Number(data.base_bankroll));
+      setRiskInput(String(data.stop_loss_pct));
+      setUnitInput(String(data.unit_pct));
+    }
   }, []);
 
+  /* ---------- sesión + perfil ---------- */
+  const syncProfile = useCallback(
+    async (uid: string, userEmail: string | null) => {
+      const { data } = await supabase
+        .from("profiles")
+        .select("bankroll_total")
+        .eq("user_id", uid)
+        .maybeSingle();
 
+      if (!data) {
+        await supabase.from("profiles").upsert(
+          {
+            user_id: uid,
+            email: userEmail,
+            bankroll_total: 500,
+          },
+          { onConflict: "user_id" },
+        );
+      } else {
+        if (userEmail) {
+          await supabase.from("profiles").update({ email: userEmail }).eq("user_id", uid);
+        }
+      }
+      const { data: existingControl } = await supabase
+        .from("bank_controls")
+        .select("*")
+        .eq("user_id", uid)
+        .maybeSingle();
+      if (!existingControl) {
+        const { error } = await supabase.rpc("save_bank_preferences", {
+          p_base: readLocalBankroll(userEmail),
+          p_stop: 10,
+          p_unit: 2,
+        });
+        if (error) toast.error("No se pudo preparar tu banca");
+      }
+      await loadControl(uid);
+
+      const { data: roles } = await supabase.from("user_roles").select("role").eq("user_id", uid);
+      setIsAdmin(Boolean(roles?.some((r) => r.role === "admin")));
+    },
+    [loadControl],
+  );
 
   useEffect(() => {
     const apply = (session: { user: { id: string; email?: string | null } } | null) => {
@@ -184,6 +224,7 @@ function Dashboard() {
       else {
         setIsAdmin(false);
         setBets([]);
+        setControl(null);
         setBaseBankroll(readLocalBankroll(null));
       }
     };
@@ -214,7 +255,7 @@ function Dashboard() {
   const loadBets = useCallback(async (uid: string) => {
     const { data } = await supabase
       .from("bets")
-      .select("id,event,odds,stake,result,created_at")
+      .select("id,event,odds,stake,result,created_at,pick_ids,league,market,settled_at")
       .eq("user_id", uid)
       .order("created_at", { ascending: true });
     setBets(
@@ -223,18 +264,38 @@ function Dashboard() {
         event: b.event,
         odds: Number(b.odds),
         stake: Number(b.stake),
-        result: (b.result as ResultType) ?? "pending",
+        result: (b.result === "won"
+          ? "win"
+          : b.result === "lost"
+            ? "loss"
+            : b.result) as ResultType,
+        pick_ids: b.pick_ids,
+        league: b.league,
+        market: b.market,
+        settled_at: b.settled_at,
         created_at: b.created_at,
       })),
     );
   }, []);
 
   useEffect(() => {
-    if (userId) void loadBets(userId);
-  }, [userId, loadBets]);
+    if (!userId) return;
+    void loadBets(userId);
+    const refresh = () => {
+      void loadBets(userId);
+      void loadControl(userId);
+      void loadPicks();
+    };
+    window.addEventListener("focus", refresh);
+    const timer = window.setInterval(refresh, 30000);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      window.clearInterval(timer);
+    };
+  }, [userId, loadBets, loadControl, loadPicks]);
 
   const stats = useMemo(() => {
-    const settled = bets.filter((b) => b.result !== "pending");
+    const settled = bets.filter((b) => b.result === "win" || b.result === "loss");
     const wins = settled.filter((b) => b.result === "win").length;
     const totalProfit = bets.reduce((acc, b) => acc + profitOf(b), 0);
     const winRate = settled.length ? Math.round((wins / settled.length) * 100) : 0;
@@ -250,19 +311,16 @@ function Dashboard() {
     };
   }, [bets, baseBankroll]);
 
-
-  const chartData = useMemo(() => {
-    let acc = 0;
-    const points = bets.map((b, i) => {
-      acc += profitOf(b);
-      return {
-        name: `#${i + 1}`,
-        profit: acc,
-        label: b.event,
-      };
-    });
-    return [{ name: "Inicio", profit: 0, label: "Inicio" }, ...points];
-  }, [bets]);
+  const analytics = useMemo(() => bankAnalytics(bets, baseBankroll), [bets, baseBankroll]);
+  const chartData = analytics.chart;
+  const stakeSuggestion = suggestedStake(stats.bankrollTotal, Number(control?.unit_pct ?? 2));
+  const cycleProfit = bets
+    .filter(
+      (b) => b.settled_at && new Date(b.settled_at) >= new Date(control?.cycle_started_at ?? 0),
+    )
+    .reduce((sum, b) => sum + profitOf(b), 0);
+  const lossLimit =
+    (Number(control?.cycle_bankroll ?? baseBankroll) * Number(control?.stop_loss_pct ?? 10)) / 100;
 
   /* ---------- acciones ---------- */
   const addToBankroll = async (pick: Pick) => {
@@ -270,75 +328,93 @@ function Dashboard() {
       toast.info("Inicia sesión para guardar tus apuestas");
       return;
     }
-    const { data: profile, error: profileError } = await supabase
-      .from("profiles")
-      .select("bankroll_total")
-      .eq("user_id", userId)
-      .maybeSingle();
-
-    if (profileError) {
-      toast.error("No se pudo leer tu bankroll", { description: profileError.message });
+    if (following || !control) return;
+    if (paused) {
+      toast.error("Pausa de 24 horas activa");
       return;
     }
-
-    const total = Number(profile?.bankroll_total ?? baseBankroll);
-    const stakePercent = Number(pick.stake.replace(/[^0-9.]/g, "")) || 2;
-    const stakeValue = Math.max(50, Math.round((total * stakePercent) / 100));
-
-    const { data, error } = await supabase
-      .from("bets")
-      .insert({
-        user_id: userId ?? null,
-        event: `${pick.match} · ${pick.market}`,
-        odds: pick.odds,
-        stake: stakeValue,
-        result: "pending",
-      })
-      .select("id")
-      .maybeSingle();
-
-    if (error || !data) {
-      toast.error("No se pudo agregar al bankroll", {
-        description: error?.message ?? "La base de datos no devolvió la apuesta.",
-      });
+    if (pick.result && pick.result !== "pending") {
+      toast.info("Este pick ya está cerrado");
       return;
     }
-
-    setBets((prev) => [
-      ...prev,
-      {
-        id: data.id,
-        event: `${pick.match} · ${pick.market}`,
-        odds: Number(pick.odds),
-        stake: stakeValue,
-        result: "pending",
-        created_at: new Date().toISOString(),
-      },
-    ]);
-    setTab("bankroll");
-    toast.success("Agregado a tu bankroll");
-
-  };
-
-  const updateResult = (id: string, result: ResultType) => {
+    const stakeValue = stakeSuggestion;
+    if (stakeValue <= 0) {
+      toast.error("Tu banca disponible debe ser mayor a cero");
+      return;
+    }
+    setFollowing(true);
     try {
-      if (!id || !bets.some((b) => b.id === id)) {
-        toast.error("No se encontró la apuesta");
+      const { data, error } = await supabase
+        .from("bets")
+        .insert({
+          user_id: userId ?? null,
+          event: `${pick.match} · ${pick.market}`,
+          odds: pick.odds,
+          stake: stakeValue,
+          result: "pending",
+          pick_ids: [pick.id],
+        })
+        .select("id")
+        .maybeSingle();
+
+      if (error || !data) {
+        toast.error("No se pudo agregar al bankroll", {
+          description: error?.message ?? "La base de datos no devolvió la apuesta.",
+        });
         return;
       }
-      setBets((prev) => prev.map((b) => (b.id === id ? { ...b, result } : b)));
+
+      await loadBets(userId);
+      await loadControl(userId);
+      setTab("bankroll");
+      toast.success("Pick seguido: apuesta pendiente guardada");
+    } catch {
+      toast.error("No se pudo seguir el pick");
+    } finally {
+      setFollowing(false);
+    }
+  };
+
+  const updateResult = async (id: string, result: ResultType) => {
+    if (!userId || !id || !bets.some((b) => b.id === id)) return;
+    if (bets.find((b) => b.id === id)?.pick_ids?.length) {
+      toast.info("El resultado se actualiza con el pick oficial");
+      return;
+    }
+    try {
+      const { error } = await supabase
+        .from("bets")
+        .update({ result })
+        .eq("id", id)
+        .eq("user_id", userId);
+      if (error) {
+        toast.error("No se pudo actualizar el resultado");
+        return;
+      }
+      await loadBets(userId);
+      await loadControl(userId);
     } catch {
       toast.error("No se pudo actualizar el resultado");
     }
   };
 
-  const updateStake = (id: string, value: string) => {
+  const updateStake = async (id: string, value: string) => {
+    const stake = Number(value);
+    if (!userId || !Number.isFinite(stake) || stake < 0) return;
     try {
-      const stake = Math.max(0, Math.round(Number(value) || 0));
-      if (!id || !bets.some((b) => b.id === id)) return;
-      setBets((prev) => prev.map((b) => (b.id === id ? { ...b, stake } : b)));
+      const { error } = await supabase
+        .from("bets")
+        .update({ stake })
+        .eq("id", id)
+        .eq("user_id", userId);
+      if (error) {
+        toast.error("No se pudo cambiar el stake");
+        return;
+      }
+      await loadBets(userId);
+      await loadControl(userId);
     } catch {
-      toast.error("No se pudo actualizar el stake");
+      toast.error("No se pudo cambiar el stake");
     }
   };
 
@@ -367,44 +443,55 @@ function Dashboard() {
       toast.info("Inicia sesión para guardar tus apuestas");
       return;
     }
-    const stakeValue = Math.max(1, Math.round(Number(parlayStake) || 0));
-    const event = parlayPicks.map((p) => `${p.match} · ${p.market}`).join(" + ");
-    const label = `PARLAY x${parlayPicks.length}: ${event}`;
-
-    const { data, error } = await supabase
-      .from("bets")
-      .insert({
-        user_id: userId,
-        event: label,
-        odds: parlayOdds,
-        stake: stakeValue,
-        result: "pending",
-      })
-      .select("id")
-      .maybeSingle();
-
-    if (error || !data) {
-      toast.error("No se pudo agregar el parlay", {
-        description: error?.message ?? "La base de datos no devolvió la apuesta.",
-      });
+    if (following || !control) return;
+    if (paused) {
+      toast.error("Pausa de 24 horas activa");
       return;
     }
+    if (parlayPicks.some((p) => p.result && p.result !== "pending")) {
+      toast.error("Selecciona solo picks pendientes");
+      return;
+    }
+    const stakeValue = Number(parlayStake);
+    if (!Number.isFinite(stakeValue) || stakeValue <= 0) {
+      toast.error("Ingresa un stake válido");
+      return;
+    }
+    const event = parlayPicks.map((p) => `${p.match} · ${p.market}`).join(" + ");
+    const label = `PARLAY x${parlayPicks.length}: ${event}`;
+    setFollowing(true);
+    try {
+      const { data, error } = await supabase
+        .from("bets")
+        .insert({
+          user_id: userId,
+          event: label,
+          odds: parlayOdds,
+          stake: stakeValue,
+          result: "pending",
+          pick_ids: parlayIds,
+        })
+        .select("id")
+        .maybeSingle();
 
-    setBets((prev) => [
-      ...prev,
-      {
-        id: data.id,
-        event: label,
-        odds: parlayOdds,
-        stake: stakeValue,
-        result: "pending",
-        created_at: new Date().toISOString(),
-      },
-    ]);
-    setParlayIds([]);
-    setParlayMode(false);
-    setTab("bankroll");
-    toast.success(`Parlay x${parlayPicks.length} agregado a tu bankroll`);
+      if (error || !data) {
+        toast.error("No se pudo agregar el parlay", {
+          description: error?.message ?? "La base de datos no devolvió la apuesta.",
+        });
+        return;
+      }
+
+      await loadBets(userId);
+      await loadControl(userId);
+      setParlayIds([]);
+      setParlayMode(false);
+      setTab("bankroll");
+      toast.success(`Parlay x${parlayPicks.length} agregado a tu bankroll`);
+    } catch {
+      toast.error("No se pudo agregar el parlay");
+    } finally {
+      setFollowing(false);
+    }
   };
 
   const deleteBet = async (id: string) => {
@@ -427,18 +514,28 @@ function Dashboard() {
     setBankrollModal(true);
   };
 
-  const saveBankroll = () => {
-    const value = Number(bankrollInput.replace(/[^0-9.]/g, ""));
+  const saveBankroll = async () => {
+    const value = Number(bankrollInput);
     if (!Number.isFinite(value) || value < 0) {
       toast.error("Ingresa una cantidad válida");
       return;
     }
+    if (!userId) return;
+    const { error } = await supabase.rpc("save_bank_preferences", {
+      p_base: value,
+      p_stop: Number(riskInput),
+      p_unit: Number(unitInput),
+    });
+    if (error) {
+      toast.error(paused ? "Pausa de 24 horas activa" : "No se pudo guardar la banca");
+      return;
+    }
+    await loadControl(userId);
     writeLocalBankroll(email, value);
     setBaseBankroll(value);
     setBankrollModal(false);
     toast.success("Bankroll actualizado");
   };
-
 
   const savePick = async () => {
     if (!editing) return;
@@ -482,7 +579,9 @@ function Dashboard() {
                 </span>
               </div>
               <div className="mt-1 flex items-center gap-2">
-                <span className="text-[11px] text-muted-foreground">Comunidad Oficial de xsaac</span>
+                <span className="text-[11px] text-muted-foreground">
+                  Comunidad Oficial de xsaac
+                </span>
                 <span className="hidden items-center gap-1 text-[11px] text-success sm:flex">
                   <span className="size-2 animate-pulse rounded-full bg-success" /> live
                 </span>
@@ -510,9 +609,7 @@ function Dashboard() {
             </div>
           </div>
 
-
           <div className="flex items-center gap-2">
-
             <Link
               to="/chat"
               className="hidden h-9 items-center gap-1.5 rounded-full border border-border bg-secondary px-3 text-[12px] font-medium sm:flex"
@@ -563,9 +660,7 @@ function Dashboard() {
             )}
           </div>
         </div>
-
       </header>
-
 
       {/* STATS */}
       <div className="mx-auto max-w-[1280px] px-4 pt-6 sm:px-6">
@@ -631,6 +726,93 @@ function Dashboard() {
             </div>
           </div>
         </div>
+
+        {signedIn && (
+          <div className={`surface mt-4 p-4 ${paused ? "border-destructive" : ""}`} role="status">
+            {paused ? (
+              <>
+                <div className="font-bold text-destructive">Pausa obligatoria de 24 horas</div>
+                <p className="mt-1 text-sm">
+                  No puedes registrar apuestas nuevas hasta{" "}
+                  {new Date(control!.paused_until!).toLocaleString("es-MX")}. Puedes consultar tu
+                  historial; los resultados oficiales siguen actualizándose.
+                </p>
+              </>
+            ) : (
+              <>
+                <div className="font-bold">
+                  Protección de banca · stop loss {control?.stop_loss_pct ?? 10}%
+                </div>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Pérdida del ciclo: {money(Math.max(0, -cycleProfit))} / {money(lossLimit)}. Al
+                  llegar al límite, pausa de 24 h. 1 unidad = {control?.unit_pct ?? 2}% del saldo
+                  actual.
+                </p>
+              </>
+            )}
+            <div className="mt-3 flex flex-wrap gap-3">
+              <label className="text-xs">
+                Stop loss %{" "}
+                <input
+                  aria-label="Stop loss %"
+                  type="number"
+                  min="0.1"
+                  max="100"
+                  step="0.1"
+                  disabled={paused}
+                  value={riskInput}
+                  onChange={(e) => setRiskInput(e.target.value)}
+                  className="ml-1 w-16 rounded border border-border bg-secondary p-1"
+                />
+              </label>
+              <label className="text-xs">
+                1 unidad %{" "}
+                <input
+                  aria-label="1 unidad %"
+                  type="number"
+                  min="0.1"
+                  max="100"
+                  step="0.1"
+                  disabled={paused}
+                  value={unitInput}
+                  onChange={(e) => setUnitInput(e.target.value)}
+                  className="ml-1 w-16 rounded border border-border bg-secondary p-1"
+                />
+              </label>
+              <button
+                disabled={paused || !control}
+                className="text-xs font-bold text-primary"
+                onClick={async () => {
+                  if (!userId) return;
+                  const { error } = await supabase.rpc("save_bank_preferences", {
+                    p_base: baseBankroll,
+                    p_stop: Number(riskInput),
+                    p_unit: Number(unitInput),
+                  });
+                  if (error) toast.error("Revisa los porcentajes o la pausa activa");
+                  else {
+                    await loadControl(userId);
+                    toast.success("Protección actualizada");
+                  }
+                }}
+              >
+                Guardar protección
+              </button>
+              <button
+                className="text-xs font-bold text-primary"
+                onClick={() => {
+                  if (userId) {
+                    void loadBets(userId);
+                    void loadControl(userId);
+                    void loadPicks();
+                  }
+                }}
+              >
+                Actualizar resultados
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* TABS */}
         <div className="mt-6 flex items-center gap-2">
@@ -722,9 +904,7 @@ function Dashboard() {
                   <div key={pick.id} className="surface group relative overflow-hidden">
                     <div className="flex items-center justify-between p-4">
                       <div className="flex items-center gap-2">
-                        <span
-                          className="rounded-full border border-border bg-secondary px-2.5 py-1 text-[10px] font-extrabold tracking-wide text-muted-foreground"
-                        >
+                        <span className="rounded-full border border-border bg-secondary px-2.5 py-1 text-[10px] font-extrabold tracking-wide text-muted-foreground">
                           {pick.league}
                         </span>
                         <span className="flex items-center gap-1 text-[10px] font-bold text-primary">
@@ -759,9 +939,7 @@ function Dashboard() {
                         </div>
                       </div>
 
-                      <div
-                        className="mt-3 rounded-xl border border-border bg-secondary p-3 text-[12.5px] leading-relaxed text-muted-foreground"
-                      >
+                      <div className="mt-3 rounded-xl border border-border bg-secondary p-3 text-[12.5px] leading-relaxed text-muted-foreground">
                         <div className="mb-1 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide">
                           <Flame className="size-3.5 text-warning" /> Análisis exclusivo
                         </div>
@@ -779,13 +957,16 @@ function Dashboard() {
                           <div className="text-[10px] font-semibold uppercase text-muted-foreground">
                             ROI histórico
                           </div>
-                          <div className="mt-1 text-[13px] font-bold text-success">+{pick.roi}%</div>
+                          <div className="mt-1 text-[13px] font-bold text-success">
+                            +{pick.roi}%
+                          </div>
                         </div>
                       </div>
 
                       {parlayMode ? (
                         <button
                           onClick={() => toggleParlayPick(pick)}
+                          disabled={paused || Boolean(pick.result && pick.result !== "pending")}
                           className={`mt-4 flex h-11 w-full items-center justify-center gap-2 rounded-xl border text-[13px] font-semibold transition ${
                             parlayIds.includes(pick.id)
                               ? "gold-btn border-transparent"
@@ -804,10 +985,19 @@ function Dashboard() {
                         </button>
                       ) : (
                         <button
-                          onClick={() => addToBankroll(pick)}
-                          className="gold-btn mt-4 flex h-11 w-full items-center justify-center gap-2 text-[13px]"
+                          onClick={() => void addToBankroll(pick)}
+                          disabled={
+                            following ||
+                            paused ||
+                            (signedIn && !control) ||
+                            Boolean(pick.result && pick.result !== "pending")
+                          }
+                          className="gold-btn mt-4 flex h-11 w-full items-center justify-center gap-2 text-[13px] disabled:opacity-50 disabled:cursor-not-allowed"
                         >
-                          <Plus className="size-4" /> Agregar a mi bankroll
+                          <Plus className="size-4" />{" "}
+                          {pick.result && pick.result !== "pending"
+                            ? "Pick cerrado"
+                            : `Seguir pick · ${money(stakeSuggestion)} (1u)`}
                         </button>
                       )}
 
@@ -828,7 +1018,6 @@ function Dashboard() {
                         </div>
                       )}
                     </div>
-
                   </div>
                 );
               })}
@@ -844,9 +1033,7 @@ function Dashboard() {
               <div className="surface sticky bottom-4 z-20 mt-6 flex flex-col gap-3 border-primary/40 p-4 shadow-2xl sm:flex-row sm:items-center">
                 <div className="flex items-center gap-2">
                   <Layers className="size-4 text-primary" />
-                  <span className="text-[13px] font-bold">
-                    Parlay x{parlayIds.length}
-                  </span>
+                  <span className="text-[13px] font-bold">Parlay x{parlayIds.length}</span>
                   <span className="rounded-full bg-secondary px-2.5 py-1 text-[12px] font-bold text-primary">
                     Cuota @{parlayOdds}
                   </span>
@@ -871,7 +1058,7 @@ function Dashboard() {
                   </div>
                   <button
                     onClick={addParlay}
-                    disabled={parlayIds.length < 2}
+                    disabled={parlayIds.length < 2 || paused || following || (signedIn && !control)}
                     className="gold-btn flex h-10 items-center gap-2 px-4 text-[13px] disabled:opacity-50"
                   >
                     <Plus className="size-4" /> Agregar parlay
@@ -890,7 +1077,8 @@ function Dashboard() {
                 <div>
                   <div className="font-bold tracking-tight">Historial verificado</div>
                   <div className="text-[11px] text-muted-foreground">
-                    Calcula profit y ROI automáticamente
+                    Resultados oficiales se actualizan cada 30 s; apuestas antiguas se liquidan
+                    manualmente
                   </div>
                 </div>
                 <span className="rounded-full border border-border bg-secondary px-2.5 py-1 text-[11px] font-bold text-success">
@@ -938,8 +1126,10 @@ function Dashboard() {
                             <input
                               type="number"
                               min={0}
-                              value={row.stake}
-                              onChange={(e) => updateStake(row.id, e.target.value)}
+                              defaultValue={row.stake}
+                              key={`${row.id}-${row.stake}`}
+                              disabled={paused || row.result !== "pending"}
+                              onBlur={(e) => void updateStake(row.id, e.target.value)}
                               className="h-7 w-20 rounded-md border border-border bg-secondary px-2 text-[12px] font-bold outline-none focus:border-primary"
                               aria-label="Cantidad apostada"
                             />
@@ -947,23 +1137,39 @@ function Dashboard() {
                         </td>
                         <td>
                           <div className="flex items-center gap-1">
-                            {(["win", "loss", "pending"] as ResultType[]).map((r) => (
-                              <button
-                                key={r}
-                                onClick={() => updateResult(row.id, r)}
-                                className={`h-7 rounded-full border px-2.5 text-[11px] font-bold transition ${
-                                  row.result === r
-                                    ? r === "win"
-                                      ? "border-success bg-success text-success-foreground"
-                                      : r === "loss"
-                                        ? "border-destructive bg-destructive text-destructive-foreground"
-                                        : "gold-btn border-transparent"
-                                    : "border-border bg-secondary text-muted-foreground hover:bg-accent"
-                                }`}
-                              >
-                                {r === "win" ? "Win" : r === "loss" ? "Loss" : "Pend"}
-                              </button>
-                            ))}
+                            {row.pick_ids?.length ? (
+                              <span className="rounded-full border border-border px-2 py-1 text-[11px]">
+                                {row.result === "pending"
+                                  ? "Pendiente · oficial"
+                                  : row.result === "void"
+                                    ? "Nulo · oficial"
+                                    : `${row.result === "win" ? "Win" : "Loss"} · oficial`}
+                              </span>
+                            ) : (
+                              (["win", "loss", "pending", "void"] as ResultType[]).map((r) => (
+                                <button
+                                  key={r}
+                                  onClick={() => updateResult(row.id, r)}
+                                  className={`h-7 rounded-full border px-2.5 text-[11px] font-bold transition ${
+                                    row.result === r
+                                      ? r === "win"
+                                        ? "border-success bg-success text-success-foreground"
+                                        : r === "loss"
+                                          ? "border-destructive bg-destructive text-destructive-foreground"
+                                          : "gold-btn border-transparent"
+                                      : "border-border bg-secondary text-muted-foreground hover:bg-accent"
+                                  }`}
+                                >
+                                  {r === "win"
+                                    ? "Win"
+                                    : r === "loss"
+                                      ? "Loss"
+                                      : r === "void"
+                                        ? "Nulo"
+                                        : "Pend"}
+                                </button>
+                              ))
+                            )}
                             <button
                               aria-label="Eliminar apuesta"
                               onClick={() => deleteBet(row.id)}
@@ -1031,9 +1237,41 @@ function Dashboard() {
 
             <div className="space-y-4">
               <div className="surface p-5">
-                <div className="font-bold">Gráfica real de profit</div>
+                <h2 className="font-bold">Rachas y resumen</h2>
+                <p className="mt-2 text-primary font-semibold">
+                  {analytics.streak
+                    ? `${analytics.streakResult === "win" ? "🔥" : "⚠️"} ${analytics.streak} ${analytics.streakResult === "win" ? "ganadas" : "perdidas"} seguidas`
+                    : "Tu próxima apuesta inicia la racha"}
+                </p>
+                <div className="mt-4 grid grid-cols-2 gap-3">
+                  {[
+                    ["Esta semana", analytics.week],
+                    ["Este mes", analytics.month],
+                  ].map(([title, period]) => {
+                    const summary = period as typeof analytics.week;
+                    return (
+                      <div key={String(title)} className="rounded-xl border border-border p-3">
+                        <div className="text-xs text-muted-foreground">{String(title)}</div>
+                        <div
+                          className={`mt-1 font-bold ${summary.profit < 0 ? "text-destructive" : "text-success"}`}
+                        >
+                          {money(summary.profit)}
+                        </div>
+                        <p className="mt-1 text-xs">
+                          {summary.count} liquidadas · ROI {summary.roi.toFixed(1)}%
+                        </p>
+                      </div>
+                    );
+                  })}
+                </div>
+                <p className="mt-2 text-[11px] text-muted-foreground">
+                  Semana de lunes a domingo. Fechas de liquidación en tu hora local.
+                </p>
+              </div>
+              <div className="surface p-5">
+                <div className="font-bold">Evolución diaria del bank</div>
                 <div className="mt-1 text-[12px] text-muted-foreground">
-                  Curva acumulada calculada con tus apuestas reales
+                  Saldo al cierre de cada día · pendientes sin liquidar no alteran el saldo
                 </div>
                 <div className="mt-4 h-[220px]">
                   <ResponsiveContainer width="100%" height="100%">
@@ -1052,6 +1290,7 @@ function Dashboard() {
                         tickLine={false}
                       />
                       <YAxis
+                        domain={["auto", "auto"]}
                         tick={{ fontSize: 11, fill: "var(--color-muted-foreground)" }}
                         axisLine={false}
                         tickLine={false}
@@ -1065,12 +1304,13 @@ function Dashboard() {
                           fontSize: 12,
                           color: "var(--color-foreground)",
                         }}
-                        formatter={(value: number) => [`${money(Number(value))} MXN`, "Profit"]}
+                        formatter={(value: number) => [`${money(Number(value))} MXN`, "Saldo"]}
                         labelFormatter={(_l, p) => p?.[0]?.payload?.label ?? ""}
                       />
                       <Area
+                        isAnimationActive={false}
                         type="monotone"
-                        dataKey="profit"
+                        dataKey="balance"
                         stroke="var(--color-primary)"
                         strokeWidth={2.4}
                         fill="url(#profitFill)"
@@ -1079,6 +1319,49 @@ function Dashboard() {
                   </ResponsiveContainer>
                 </div>
               </div>
+              {[
+                ["Resultados por liga", analytics.leagues],
+                ["Resultados por mercado", analytics.markets],
+              ].map(([title, groups]) => (
+                <div key={String(title)} className="surface p-5">
+                  <h2 className="font-bold">{String(title)}</h2>
+                  <div className="mt-3 overflow-auto">
+                    <table className="w-full text-xs">
+                      <thead>
+                        <tr className="text-muted-foreground">
+                          <th className="text-left">Grupo</th>
+                          <th>W / L</th>
+                          <th>ROI</th>
+                          <th className="text-right">Profit</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(groups as typeof analytics.leagues).map((g) => (
+                          <tr key={g.name} className="border-t border-border">
+                            <td className="py-3 pr-2">{g.name}</td>
+                            <td className="text-center">
+                              {g.wins} / {g.losses}
+                            </td>
+                            <td className="text-center">{g.roi.toFixed(1)}%</td>
+                            <td
+                              className={`text-right ${g.profit < 0 ? "text-destructive" : "text-success"}`}
+                            >
+                              {money(g.profit)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    {!(groups as typeof analytics.leagues).length && (
+                      <p className="mt-3 text-muted-foreground">Aún no hay apuestas liquidadas.</p>
+                    )}
+                  </div>
+                  <p className="mt-2 text-[11px] text-muted-foreground">
+                    Las apuestas antiguas sin datos aparecen en Sin clasificar; parlays en su propio
+                    grupo.
+                  </p>
+                </div>
+              ))}
             </div>
           </div>
         )}
@@ -1142,7 +1425,10 @@ function Dashboard() {
       {/* MODAL ADMIN PICK */}
       {editing && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div className="absolute inset-0 bg-black/70 backdrop-blur-md" onClick={() => setEditing(null)} />
+          <div
+            className="absolute inset-0 bg-black/70 backdrop-blur-md"
+            onClick={() => setEditing(null)}
+          />
           <div className="surface relative max-h-[90vh] w-full max-w-[520px] overflow-auto p-6">
             <div className="flex items-center justify-between">
               <div className="text-lg font-bold">{editing.id ? "Editar pick" : "Nuevo pick"}</div>
@@ -1262,4 +1548,3 @@ function Dashboard() {
     </div>
   );
 }
-

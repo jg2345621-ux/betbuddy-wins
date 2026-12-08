@@ -14,6 +14,37 @@ export type Database = {
   }
   public: {
     Tables: {
+      bank_controls: {
+        Row: {
+          base_bankroll: number
+          cycle_bankroll: number
+          cycle_started_at: string
+          paused_until: string | null
+          stop_loss_pct: number
+          unit_pct: number
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          base_bankroll?: number
+          cycle_bankroll?: number
+          cycle_started_at?: string
+          paused_until?: string | null
+          stop_loss_pct?: number
+          unit_pct?: number
+          user_id: string
+        }
+        Update: {
+          base_bankroll?: number
+          cycle_bankroll?: number
+          cycle_started_at?: string
+          paused_until?: string | null
+          stop_loss_pct?: number
+          unit_pct?: number
+          user_id?: string
+        }
+        Relationships: []
+      }
       bankroll_settings: {
         Row: {
           created_at: string
@@ -47,8 +78,12 @@ export type Database = {
           created_at: string
           event: string
           id: string
+          league: string
+          market: string
           odds: number
+          pick_ids: string[]
           result: string
+          settled_at: string | null
           stake: number
           user_id: string | null
         }
@@ -57,8 +92,12 @@ export type Database = {
           created_at?: string
           event?: string
           id?: string
+          league?: string
+          market?: string
           odds: number
+          pick_ids?: string[]
           result: string
+          settled_at?: string | null
           stake: number
           user_id?: string | null
         }
@@ -66,8 +105,12 @@ export type Database = {
           created_at?: string
           event?: string
           id?: string
+          league?: string
+          market?: string
           odds?: number
+          pick_ids?: string[]
           result?: string
+          settled_at?: string | null
           stake?: number
           user_id?: string | null
         }
@@ -146,6 +189,7 @@ export type Database = {
           market: string
           match: string
           odds: number
+          result: string
           roi: number
           stake: string
           type: string
@@ -164,6 +208,7 @@ export type Database = {
           market?: string
           match?: string
           odds?: number
+          result?: string
           roi?: number
           stake?: string
           type?: string
@@ -181,6 +226,7 @@ export type Database = {
           market?: string
           match?: string
           odds?: number
+          result?: string
           roi?: number
           stake?: string
           type?: string
@@ -280,6 +326,24 @@ export type Database = {
         Returns: boolean
       }
       is_suspended: { Args: { _user_id: string }; Returns: boolean }
+      save_bank_preferences: {
+        Args: { p_base: number; p_stop: number; p_unit: number }
+        Returns: {
+          base_bankroll: number
+          cycle_bankroll: number
+          cycle_started_at: string
+          paused_until: string | null
+          stop_loss_pct: number
+          unit_pct: number
+          user_id: string
+        }
+        SetofOptions: {
+          from: "*"
+          to: "bank_controls"
+          isOneToOne: true
+          isSetofReturn: false
+        }
+      }
     }
     Enums: {
       app_role: "admin" | "user"
