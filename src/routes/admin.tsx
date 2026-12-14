@@ -276,14 +276,26 @@ function AdminPage() {
     setImportedPicks((prev) => prev.map((pick, i) => (i === index ? { ...pick, ...patch } : pick)));
   };
 
+  const importIssues = (p: Draft) => {
+    const missing: string[] = [];
+    if (!p.match.trim()) missing.push("partido");
+    if (!p.market.trim()) missing.push("mercado");
+    if (!Number.isFinite(p.odds) || p.odds < 1.01) missing.push("cuota");
+    return missing;
+  };
+
   const publishImported = async () => {
     if (importedPicks.length === 0 || saving) return;
-    if (
-      importedPicks.some(
-        (p) => !p.match.trim() || !p.market.trim() || !Number.isFinite(p.odds) || p.odds < 1.01,
-      )
-    ) {
-      toast.error("Revisa partido, mercado y cuota de cada pick");
+    const problems = importedPicks
+      .map((p, i) => {
+        const missing = importIssues(p);
+        return missing.length ? `Pick ${i + 1}: ${missing.join(", ")}` : null;
+      })
+      .filter(Boolean);
+    if (problems.length) {
+      toast.error("Faltan datos antes de publicar", {
+        description: problems.slice(0, 4).join(" · ") + (problems.length > 4 ? ` · y ${problems.length - 4} más` : ""),
+      });
       return;
     }
     setSaving(true);
@@ -816,14 +828,14 @@ function AdminPage() {
                           <input
                             value={pick.match}
                             onChange={(e) => updateImported(index, { match: e.target.value })}
-                            className={inputCls}
+                            className={`${inputCls} ${!pick.match.trim() ? "border-destructive ring-1 ring-destructive" : ""}`}
                           />
                         </Field>
                         <Field label="Mercado" full>
                           <input
                             value={pick.market}
                             onChange={(e) => updateImported(index, { market: e.target.value })}
-                            className={inputCls}
+                            className={`${inputCls} ${!pick.market.trim() ? "border-destructive ring-1 ring-destructive" : ""}`}
                           />
                         </Field>
                         <Field label="Cuota">
@@ -835,7 +847,7 @@ function AdminPage() {
                             onChange={(e) =>
                               updateImported(index, { odds: Number(e.target.value) })
                             }
-                            className={inputCls}
+                            className={`${inputCls} ${!Number.isFinite(pick.odds) || pick.odds < 1.01 ? "border-destructive ring-1 ring-destructive" : ""}`}
                           />
                         </Field>
                         <Field label="Stake">
