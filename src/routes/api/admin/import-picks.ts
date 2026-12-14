@@ -4,9 +4,9 @@ import { z } from "zod";
 
 const pickSchema = z.object({
   league: z.string().trim().max(80),
-  match: z.string().trim().min(1).max(180),
-  market: z.string().trim().min(1).max(180),
-  odds: z.number().finite().min(1.01).max(10000),
+  match: z.string().trim().max(180),
+  market: z.string().trim().max(180),
+  odds: z.number().finite().min(0).max(10000),
   stake: z.string().trim().max(60),
   confidence: z.number().int().min(1).max(10),
   roi: z.number().finite().min(-1000).max(10000),
@@ -103,7 +103,7 @@ export const Route = createFileRoute("/api/admin/import-picks")({
           const stream = await streamResponse({
             model: "openai/gpt-6.1-sol",
             instructions:
-              "Extraes picks de apuestas de capturas. Transcribe solo información visible; no inventes datos ni des pronósticos. Devuelve JSON con la estructura solicitada. Cada pick debe incluir league, match, market, odds, stake, confidence, roi, analysis y event_time. Si un dato no aparece, usa una cadena vacía para textos, 2% bankroll para stake, 7 para confidence y 0 para roi. Convierte cuotas americanas a decimales cuando sea posible. No agregues texto fuera del JSON.",
+              "Extraes picks de apuestas de capturas. Transcribe solo información visible; no inventes datos ni des pronósticos. Devuelve JSON con la estructura solicitada. Cada pick debe incluir league, match, market, odds, stake, confidence, roi, analysis y event_time. Si un dato no aparece, usa una cadena vacía para textos, 0 para odds, 2% bankroll para stake, 7 para confidence y 0 para roi. No inventes cuotas: el administrador completará las que queden en 0 antes de publicar. Cuando varias selecciones consecutivas pertenezcan claramente al mismo partido, repite ese partido en cada pick; si no se puede determinar, deja match vacío. Convierte cuotas americanas a decimales cuando sea posible. No agregues texto fuera del JSON.",
             input: [
               {
                 role: "user",

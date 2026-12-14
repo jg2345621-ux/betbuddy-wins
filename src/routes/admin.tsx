@@ -774,6 +774,13 @@ function AdminPage() {
                     {importedPicks.length === 1 ? "pick detectado" : "picks detectados"}.
                   </strong>{" "}
                   Corrige lo necesario o elimina cualquier fila antes de publicar.
+                  {importedPicks.some(
+                    (pick) => !pick.match.trim() || !pick.market.trim() || pick.odds < 1.01,
+                  ) && (
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      Completa los campos vacíos y reemplaza las cuotas 0 antes de publicar.
+                    </p>
+                  )}
                 </div>
                 <div className="mt-4 space-y-3">
                   {importedPicks.map((pick, index) => (
